@@ -1,8 +1,4 @@
-"""도어락 lock 엔티티.
-
-원격 열림만 지원(remote lock 명령은 리버싱 안 됨 — 실기기/공식앱도 자동재잠김 타임아웃만
-있고 원격으로 다시 잠그는 기능 자체가 없음, PROTOCOL.md 어디에도 그런 func 없음).
-"""
+"""Zigbang lock entity with observed A30EN remote locking support."""
 from __future__ import annotations
 
 from typing import Any
@@ -50,11 +46,18 @@ class ZigbangLock(ZigbangEntity, LockEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         state = self._state
         return {
+            "remote_lock_observed": self._relay.can_lock(self._tp_id),
             "last_access": state.get("last_access"),
             "last_method": state.get("last_method"),
             "last_user_name": state.get("last_user_name"),
             "last_unlock_at": state.get("last_unlock_at"),
         }
+
+    async def async_lock(self, **kwargs: Any) -> None:
+        try:
+            await self._relay.async_lock(self._tp_id)
+        except RelayUnlockError as err:
+            raise HomeAssistantError(str(err)) from err
 
     async def async_unlock(self, **kwargs: Any) -> None:
         try:

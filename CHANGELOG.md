@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3
+
+Fork release for experimental SHP-A30EN locking. See [HAOS setup](HAOS.md) for compatibility checks and recovery.
+
 릴리스 노트는 이 파일의 해당 버전 섹션이 그대로 GitHub Release 본문이 됩니다(`.github/workflows/release.yml`). GitHub 릴리스 본문은 줄바꿈을 그대로 표시하므로, 문단과 목록 항목은 줄바꿈 없이 한 줄로 씁니다.
 
 ## 0.5.2

@@ -1,3 +1,13 @@
+# SHP-A30EN proxy fork
+
+[English HAOS setup and verification](HAOS.md) · [Matching relay app](https://github.com/quintenbuwalda/zigbang_relay)
+
+Experimental remote locking requires a matching app lock request and a subsequent
+locked event on the same device. Only simulated messages have been tested.
+The upstream integration can automatically enroll an unlock key on connection.
+
+## Upstream documentation
+
 # Zigbang Doorlock (Home Assistant)
 
 [![HACS에서 열기](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=3735943886&repository=zigbang_doorlock&category=integration)

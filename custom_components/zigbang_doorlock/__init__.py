@@ -150,6 +150,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         on_session=on_session,
         on_discover=on_discover,
         on_registered=on_registered,
+        lock_capable={key for key, info in locks_by_tpid.items() if info.get("observed_lock_407") is True},
+        on_lock_capable=lambda key: _update_lock(hass, entry, key, observed_lock_407=True),
     )
     relay_task = hass.loop.create_task(relay.run(), name=f"{DOMAIN}_relay_{entry.entry_id}")
 

@@ -252,7 +252,13 @@ def build_wake(sid: str, tpid: str) -> tuple[str, dict[str, Any]]:
 
 
 def build_trigger_unlock(sid: str, tpid: str, pin_token: str) -> tuple[str, dict[str, Any]]:
-    """등록된 영구 pin_token 으로 열림 트리거(func 407). 매 unlock 마다 이것만 재사용."""
+    return build_bolt_request(sid, tpid, pin_token, locked=False)
+
+
+def build_bolt_request(sid: str, tpid: str, pin_token: str, *, locked: bool) -> tuple[str, dict[str, Any]]:
+    """Build a new request with the integration's own registered credential."""
+    if type(locked) is not bool:
+        raise ValueError("A Boolean bolt position is required")
     topic = f"ocp/{sid}/{tpid}"
     payload = {
         "version": "1.0",
@@ -270,7 +276,7 @@ def build_trigger_unlock(sid: str, tpid: str, pin_token: str) -> tuple[str, dict
         "severity": "0",
         "encType": "0",
         # authToken 필드 자체를 안 보냄(실캡처 그대로 — 생략이 맞음, PROTOCOL.md §9-2)
-        "data": {"func": 407, "arg": {"locked": False, "pin": pin_token, "access": "SVR"}, "from": pin_token},
+        "data": {"func": 407, "arg": {"locked": locked, "pin": pin_token, "access": "SVR"}, "from": pin_token},
     }
     return topic, payload
 

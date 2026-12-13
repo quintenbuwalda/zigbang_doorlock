@@ -14,7 +14,8 @@ from typing import Any
 
 import aiomqtt
 
-from .protocol import build_delete_key, build_register_key, build_trigger_unlock, build_wake
+from .locking import LockSupport
+from .protocol import build_bolt_request, build_delete_key, build_register_key, build_trigger_unlock, build_wake
 
 SetModeBuilder = Callable[[str, str, str, bool], tuple[str, dict[str, Any]]]
 
@@ -68,7 +69,11 @@ class RelayClient:
         on_session: OnSession | None = None,
         on_discover: OnDiscover | None = None,
         on_registered: OnRegistered | None = None,
+        lock_capable: set[str] | None = None,
+        on_lock_capable: Callable[[str], None] | None = None,
     ) -> None:
+        self._locking = {device: LockSupport(verified=True) for device in lock_capable or ()}
+        self._on_lock_capable = on_lock_capable
         self._host = host
         self._port = port
         # zigbang addon 0.1.5+ 의 observer(9883) 선택적 basic auth — 기본(둘 다 None)은
@@ -117,7 +122,7 @@ class RelayClient:
                     await client.subscribe("#")
                     _LOGGER.info("relay observer 연결됨: %s:%s", self._host, self._port)
                     async for message in client.messages:
-                        await self._route(str(message.topic), message.payload)
+                        await self._route(str(message.topic), message.payload, retained=message.retain)
             except aiomqtt.MqttError as err:
                 _LOGGER.warning("relay observer 연결 끊김(%s:%s), %s초 후 재시도: %s", self._host, self._port, _RECONNECT_INTERVAL, err)
             except Exception:  # noqa: BLE001 - 재연결 루프는 죽으면 안 됨
@@ -127,6 +132,9 @@ class RelayClient:
                     # observer 가 끊기면(relay 종료/재시작 등) 락이 relay 에 붙어있는지 알 수 없고, 내장 relay 면
                     # 실제로 락도 끊긴 상태 — 끊김으로 표시. 다시 붙으면 relay/sessions 스냅샷으로 바로 복구됨.
                     self._notify_session_all(False)
+                for support in self._locking.values():
+                    support.disconnect()
+                self._sid_by_tpid.clear()
                 self._client = None
             if self._stop.is_set():
                 break
@@ -137,11 +145,11 @@ class RelayClient:
         for task in [*self._heal_tasks.values(), *self._discover_tasks]:
             task.cancel()
 
-    async def _route(self, topic: str, raw_payload: bytes) -> None:
+    async def _route(self, topic: str, raw_payload: bytes, *, retained: bool = True) -> None:
         if topic == _SESSIONS_SNAPSHOT_TOPIC or topic.startswith(_SESSION_TOPIC_PREFIX):
             self._handle_session(topic, raw_payload)
         else:
-            await self._handle_message(topic, raw_payload)
+            await self._handle_message(topic, raw_payload, retained=retained)
 
     def _maybe_discover(self, tpid: Any, topic: str, raw_payload: bytes) -> None:
         """추적 안 하는 tpId 가 보이면 발견 판정을 시작(이미 판정 중이면 메시지만 모아둠). 맡기로 하면 모아둔
@@ -196,6 +204,8 @@ class RelayClient:
         if topic == _SESSIONS_SNAPSHOT_TOPIC:
             online = set(payload.get("online") or [])
             for tpid in self._tracked_tpids:
+                if tpid not in online:
+                    self._disconnect_device(tpid)
                 self._on_session(tpid, tpid in online, {})
             for tpid in online - self._tracked_tpids:
                 self._maybe_discover(tpid, topic, raw_payload)
@@ -206,11 +216,13 @@ class RelayClient:
         if not isinstance(payload.get("online"), bool):
             return
         if tpid in self._tracked_tpids:
+            if not payload["online"]:
+                self._disconnect_device(tpid)
             self._on_session(tpid, payload["online"], payload)
         elif payload["online"]:
             self._maybe_discover(tpid, topic, raw_payload)
 
-    async def _handle_message(self, topic: str, raw_payload: bytes) -> None:
+    async def _handle_message(self, topic: str, raw_payload: bytes, *, retained: bool = True) -> None:
         try:
             payload = json.loads(raw_payload)
         except (ValueError, TypeError):
@@ -224,8 +236,14 @@ class RelayClient:
             return
 
         sid = payload.get("sId")
-        if sid:
+        if isinstance(sid, str) and sid:
+            if self._sid_by_tpid.get(tpid, sid) != sid:
+                self._disconnect_device(tpid)
             self._sid_by_tpid[tpid] = sid
+            if not retained:
+                support = self._locking.setdefault(tpid, LockSupport())
+                if support.observe(topic, payload) and self._on_lock_capable:
+                    self._on_lock_capable(tpid)
             if tpid not in self._registered and tpid not in self._heal_tasks:
                 # REST 로 시딩할 때(HA 재시작 등) 이 tpId 의 HA pin 이 락에 없는 걸로 확인됐던
                 # 경우 — unlock 을 기다리지 않고, 락 트래픽이 처음 관측되는 즉시 self-heal 등록.
@@ -236,7 +254,7 @@ class RelayClient:
 
         # 락→클라우드 funcType 030 A(msgCode MSGBA0300002)는 우리가 보낸 Q(508/407/408/420)의
         # 완료 ACK — 같은 msgId로 되돌아온다(실캡처 확인). publish_and_wait_ack가 기다리는 중이면 깨운다.
-        if payload.get("msgType") == "A" and payload.get("funcType") == "030":
+        if not retained and payload.get("msgType") == "A" and payload.get("funcType") == "030":
             fut = self._pending_acks.get(payload.get("msgId"))
             if fut is not None and not fut.done():
                 fut.set_result(payload)
@@ -273,7 +291,57 @@ class RelayClient:
         finally:
             self._pending_acks.pop(msg_id, None)
 
+    def _disconnect_device(self, tpid: str) -> None:
+        self._sid_by_tpid.pop(tpid, None)
+        if tpid in self._locking:
+            self._locking[tpid].disconnect()
+
+    def can_lock(self, tpid: str) -> bool:
+        support = self._locking.get(tpid)
+        return bool(tpid.startswith("SHP-A30EN.") and support and support.verified)
+
+    async def async_lock(self, tpid: str) -> None:
+        if not self.can_lock(tpid):
+            raise RelayUnlockError("No compatible app lock request and locked event observed for this device.")
+        support = self._locking[tpid]
+        async with support.mutex:
+            sid = self._sid_by_tpid.get(tpid)
+            if not sid or tpid not in self._registered or not self._ha_pin_tokens.get(tpid):
+                raise RelayUnlockError("A live session and registered HA key are required.")
+            client = self._client
+            generation = support.generation
+            topic, wake = build_wake(sid, tpid)
+            mid = wake["msgId"]
+            future = asyncio.get_running_loop().create_future()
+            self._pending_acks[mid] = future
+            try:
+                await self.publish(topic, wake)
+                reply = await asyncio.wait_for(future, _ACK_TIMEOUT)
+            except asyncio.TimeoutError as err:
+                raise RelayUnlockError("Wake response timed out. Lock request withheld.") from err
+            finally:
+                self._pending_acks.pop(mid, None)
+            if (reply.get("tpId") != tpid or reply.get("sId") != sid
+                    or reply.get("msgCode") != "MSGBA0300002" or str(reply.get("resCode")) != "200"
+                    or self._sid_by_tpid.get(tpid) != sid or self._client is not client
+                    or generation != support.generation or tpid not in self._registered):
+                raise RelayUnlockError("Wake rejected or session changed. Lock request withheld.")
+            topic, request = build_bolt_request(sid, tpid, self._ha_pin_tokens[tpid], locked=True)
+            support.result = asyncio.get_running_loop().create_future()
+            try:
+                await self.publish(topic, request)
+                if not await asyncio.wait_for(support.result, 10):
+                    raise RelayUnlockError("Locking unconfirmed. Check the door.")
+            except asyncio.TimeoutError as err:
+                raise RelayUnlockError("No fresh locked event. Check the door.") from err
+            finally:
+                support.result = None
+
     async def async_unlock(self, tpid: str) -> None:
+        async with self._locking.setdefault(tpid, LockSupport()).mutex:
+            await self._unlock(tpid)
+
+    async def _unlock(self, tpid: str) -> None:
         """영구 HA 키로 열림. 등록 안 확인된 tpId 만 이번 호출에서 먼저 등록(1회성)하고,
         그 이후로는 매번 wake(508)+트리거(407)만 보낸다 — 등록/삭제를 반복하던 예전 방식보다
         단순하고, pin 슬롯이 매번 쌓이는 문제도 구조적으로 없다."""

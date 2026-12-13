@@ -8,7 +8,7 @@
     "@3735943886"
   ],
   "config_flow": true,
-  "documentation": "https://github.com/3735943886/zigbang_doorlock",
+  "documentation": "https://github.com/quintenbuwalda/zigbang_doorlock/blob/master/HAOS.md",
   "integration_type": "hub",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/3735943886/zigbang_doorlock/issues",
@@ -16,5 +16,5 @@
     "aiomqtt>=2.3.0",
     "zigbang-relay==0.1.13"
   ],
-  "version": "0.5.2"
+  "version": "0.5.3"
 }
